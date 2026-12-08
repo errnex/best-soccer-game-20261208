@@ -39,8 +39,17 @@ export const ROLE_FW = 3;
 export const ROLE_NAMES = ['GK', 'DF', 'MF', 'FW'];
 export const SHIRT_NUMBERS = [1, 4, 2, 8, 9];
 
+/** Squad names, by team then slot — shown on the HUD, the feed and the goal banner. */
+export const SQUAD_NAMES = [
+  ['K. Ash', 'D. Flint', 'M. Coal', 'J. Spark', 'A. Blaze'],
+  ['S. Tide', 'R. Gull', 'N. Reef', 'O. Spray', 'P. Storm'],
+];
+
+/** Half time blows at the halfway point of the 3-minute match. */
+export const HALF_SECONDS = MATCH_SECONDS / 2;
+
 export const PLAYER = {
-  radius: 13,
+  radius: 19,
   walkSpeed: 215,
   sprintSpeed: 305,
   carrySpeed: 0.82,
@@ -58,7 +67,7 @@ export const PLAYER = {
 };
 
 export const BALL = {
-  radius: 8,
+  radius: 11,
   /** Rolling friction, per second, while the ball is on the ground. */
   friction: 1.35,
   /** Air drag while the ball is up. */
@@ -93,6 +102,7 @@ export const PHASE = {
   KICKOFF: 'kickoff',
   GOAL: 'goal',
   THROWIN: 'throwin',
+  HALF: 'half',
   OVER: 'over',
 };
 
@@ -117,6 +127,19 @@ export const PALETTE = {
   crowdB: '#a7c7e7',
   crowdC: '#f2d492',
   crowdD: '#b5e3b5',
+  skyTop: '#0a1424',
+  skyBottom: '#132a1e',
+  keeperShirt: '#facc15',
+  keeperDark: '#a16207',
+  skinA: '#f1c27d',
+  skinB: '#c68642',
+  skinC: '#8d5524',
+  boardA: '#f97316',
+  boardB: '#0d9488',
+  boardC: '#1e293b',
+  boardText: '#ffffff',
+  feedPanel: 'rgba(10, 18, 26, 0.86)',
+  feedEdge: '#2b3a46',
 };
 
 export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';

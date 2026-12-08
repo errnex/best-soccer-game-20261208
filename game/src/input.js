@@ -18,14 +18,17 @@ const SHOOT = new Set(['Space', 'KeyJ']);
 const PASS = new Set(['KeyX', 'KeyK']);
 const SPRINT = new Set(['ShiftLeft', 'ShiftRight']);
 
-/** A click's pitch position, in the game's 1280x720 logical coordinates. */
+/** A click's pitch position, in the game's 1280x720 logical coordinates. The broadcast
+ * camera zooms the world, so a click is mapped back through the camera before it is used
+ * to aim a shot. */
+import { invertCameraPoint } from './camera.js';
+
 export function createClickMapper(canvas) {
   return function mapClick(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    return {
-      x: ((clientX - rect.left) / rect.width) * 1280,
-      y: ((clientY - rect.top) / rect.height) * 720,
-    };
+    const fieldX = ((clientX - rect.left) / rect.width) * 1280;
+    const fieldY = ((clientY - rect.top) / rect.height) * 720;
+    return invertCameraPoint(fieldX, fieldY);
   };
 }
 

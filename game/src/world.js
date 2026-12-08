@@ -3,8 +3,8 @@
 // goals, the clock and the full-time whistle. step() advances one fixed step and returns what
 // happened as bit flags, so the caller can react without the world knowing about screens.
 import {
-  AI, BALL, GOAL, MATCH_SECONDS, PITCH, PITCH_CX, PITCH_CY, PHASE, PLAYER, ROLE_DF, ROLE_FW,
-  ROLE_GK, ROLE_MF, ROLE_NAMES, SHIRT_NUMBERS, STEP, TEAM_SIZE, TEAMS, WIN_SCORE,
+  AI, BALL, GOAL, HALF_SECONDS, MATCH_SECONDS, PITCH, PITCH_CX, PITCH_CY, PHASE, PLAYER, ROLE_DF, ROLE_FW,
+  ROLE_GK, ROLE_MF, ROLE_NAMES, SHIRT_NUMBERS, SQUAD_NAMES, STEP, TEAM_SIZE, TEAMS, WIN_SCORE,
 } from './config.js';
 
 export const EVENT_GOAL = 1;
@@ -54,6 +54,7 @@ export function createWorld(random) {
     for (let slot = 0; slot < TEAM_SIZE; slot += 1) {
       players.push({
         team, slot, role: ROLES[slot], number: SHIRT_NUMBERS[slot],
+        name: SQUAD_NAMES[team][slot],
         x: 0, y: 0, vx: 0, vy: 0, faceX: team === 0 ? 1 : -1, faceY: 0,
         stamina: PLAYER.staminaMax, sprinting: false,
         tackleCd: 0, captureCd: 0, passCd: 0, shootCd: 0, holdTime: 0,
@@ -63,11 +64,29 @@ export function createWorld(random) {
   const ball = { x: PITCH_CX, y: PITCH_CY, z: 0, vx: 0, vy: 0, vz: 0, owner: -1, lastTouch: 0, kickX: 0, kickY: 0, freeTime: 99 };
   const state = {
     players, ball,
-    score: [0, 0], time: 0, phase: PHASE.KICKOFF, phaseTimer: 1,
+    score: [0, 0], time: 0, phase: PHASE.KICKOFF, phaseTimer: 2.4,
     goalTeam: -1, goalScorer: -1, crowd: 0, message: '',
     controlled: 4, possessionTime: 0, lastShooter: -1,
     stats: { shots: [0, 0], passes: [0, 0] },
+    /** Match-event feed, newest last: { time, text }. Kept short on purpose. */
+    events: [],
+    /** Goals in order: { team, scorer, time } — feeds the feed and the full-time screen. */
+    scorers: [],
+    saves: [0, 0],
+    halfDone: false,
   };
+
+  /** Elapsed match time as m:ss, for the feed. */
+  function clockShort(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    return `${Math.floor(total / 60)}:${total % 60 < 10 ? '0' : ''}${total % 60}`;
+  }
+
+  /** Append one line to the match-event feed, keeping only the last six. */
+  function pushEvent(text) {
+    state.events.push({ time: state.time, text });
+    if (state.events.length > 6) state.events.shift();
+  }
 
   function resetPositions(kickoffTeam) {
     for (const player of players) {
@@ -113,15 +132,21 @@ export function createWorld(random) {
     state.stats.passes[0] = 0;
     state.stats.passes[1] = 0;
     state.controlled = 4;
+    state.events.length = 0;
+    state.scorers.length = 0;
+    state.saves[0] = 0;
+    state.saves[1] = 0;
+    state.halfDone = false;
     resetPositions(0);
     state.phase = PHASE.KICKOFF;
-    state.phaseTimer = 1;
+    state.phaseTimer = 2.4;
+    pushEvent('Kick-off — Ember Foxes v Harbour Gulls');
   }
 
   function kickoff(kickoffTeam) {
     resetPositions(kickoffTeam);
     state.phase = PHASE.KICKOFF;
-    state.phaseTimer = 1;
+    state.phaseTimer = 2.4;
     state.message = '';
   }
 
@@ -402,8 +427,8 @@ export function createWorld(random) {
   function stepBall(dt) {
     if (ball.owner >= 0) {
       const owner = players[ball.owner];
-      ball.x = owner.x + owner.faceX * 17;
-      ball.y = owner.y + owner.faceY * 17;
+      ball.x = owner.x + owner.faceX * 23;
+      ball.y = owner.y + owner.faceY * 23;
       ball.z = 0;
       ball.vx = 0;
       ball.vy = 0;
@@ -464,7 +489,15 @@ export function createWorld(random) {
       ball.z = 0;
       ball.lastTouch = best.team;
       state.possessionTime = 0;
-      if (best.role === ROLE_GK) best.holdTime = 0;
+      if (best.role === ROLE_GK) {
+        best.holdTime = 0;
+        // A keeper smothering a fast ball is a save: the crowd notices.
+        if (speed > 500) {
+          state.saves[best.team] += 1;
+          state.crowd = Math.min(1, state.crowd + 0.5);
+          pushEvent(`SAVE — ${best.name} dives to stop the shot`);
+        }
+      }
     }
   }
 
@@ -518,6 +551,11 @@ export function createWorld(random) {
     state.goalScorer = state.lastShooter;
     state.crowd = 1;
     state.message = `GOAL! ${TEAMS[scoringTeam].name} make it ${state.score[0]}-${state.score[1]}.`;
+    const scorer = state.goalScorer >= 0 ? players[state.goalScorer] : null;
+    state.scorers.push({ team: scoringTeam, scorer: state.goalScorer, time: state.time });
+    pushEvent(scorer
+      ? `GOAL — #${scorer.number} ${scorer.name} scores (${state.score[0]}-${state.score[1]})`
+      : `GOAL — ${TEAMS[scoringTeam].name} (${state.score[0]}-${state.score[1]})`);
     ball.x = scoringTeam === 0 ? PITCH.x + PITCH.width - 10 : PITCH.x + 10;
     ball.y = clamp(ball.y, PITCH_CY - GOAL.halfWidth + 6, PITCH_CY + GOAL.halfWidth - 6);
     ball.z = 0;
@@ -549,6 +587,7 @@ export function createWorld(random) {
     ball.lastTouch = receivingTeam;
     state.possessionTime = 0;
     state.message = `Throw-in to ${TEAMS[receivingTeam].name}.`;
+    pushEvent(`Throw-in to ${TEAMS[receivingTeam].name}`);
     state.phase = PHASE.THROWIN;
     state.phaseTimer = 0.9;
   }
@@ -608,6 +647,15 @@ export function createWorld(random) {
       if (state.phaseTimer <= 0) state.phase = PHASE.PLAY;
       return events;
     }
+    if (state.phase === PHASE.HALF) {
+      state.phaseTimer -= dt;
+      if (state.phaseTimer <= 0) {
+        state.phase = PHASE.PLAY;
+        state.message = '';
+        pushEvent('Second half under way');
+      }
+      return events;
+    }
     if (state.phase === PHASE.OVER) return events;
 
     // PLAY
@@ -617,6 +665,15 @@ export function createWorld(random) {
         state.time = MATCH_SECONDS;
         endMatch();
         return EVENT_OVER;
+      }
+      // Half time at the halfway point of the 3-minute match.
+      if (!state.halfDone && state.time >= HALF_SECONDS) {
+        state.halfDone = true;
+        state.phase = PHASE.HALF;
+        state.phaseTimer = 2.5;
+        state.message = 'Half time';
+        pushEvent(`Half time — ${TEAMS[0].short} ${state.score[0]}-${state.score[1]} ${TEAMS[1].short}`);
+        return events;
       }
     }
     state.possessionTime += dt;

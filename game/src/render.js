@@ -1,12 +1,20 @@
 // Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. A striped
-// pitch with marked areas, two netted goals, a crowd that jumps when a goal goes in, readable kits
-// with shirt numbers, a ball that lifts off the ground on a shot, and a scoreboard bar with the
-// clock and the controlled player's stamina.
+// is scaled to fit the window and centred, the margin filled with the backdrop colour. A night
+// match under floodlights: gradient sky, three-row stands with flags, advertising boards, a
+// striped pitch, two netted goals, big readable footballers with heads, sleeves and shirt
+// numbers, a diving keeper, a ball with a trail, and a scoreboard bar with the clock, the half,
+// the controlled player's stamina and name, and the match-event feed.
 import {
-  BALL, FIELD, FONT, GOAL, MATCH_SECONDS, PALETTE, PHASE, PITCH, PITCH_CX, PITCH_CY, PLAYER,
-  TEAMS, WIN_SCORE,
+  BALL, FIELD, FONT, GOAL, HALF_SECONDS, MATCH_SECONDS, PALETTE, PHASE, PITCH, PITCH_CX, PITCH_CY,
+  PLAYER, TEAMS, WIN_SCORE,
 } from './config.js';
+import { followBallCamera } from './camera.js';
+import { buildCrowdDots, drawBoards, drawCrowd } from './crowd.js';
+import { drawBallTrail, drawFloodlights, drawGoalBurst, drawVignette } from './effects.js';
+import { drawFeed } from './feed.js';
+import {
+  drawFullTime, drawGoalCelebration, drawHalfTime, drawKickoffCountdown,
+} from './celebration.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -14,35 +22,7 @@ export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
 
 const PANEL = { width: 640, top: 150, line: 34, bottom: 76 };
-
-/** A tiny deterministic generator so the crowd sits in the same seats every frame. */
-function crowdRandom(seed) {
-  let a = seed | 0;
-  return function random() {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const CROWD_COLOURS = [PALETTE.crowdA, PALETTE.crowdB, PALETTE.crowdC, PALETTE.crowdD];
-
-function buildCrowd() {
-  const random = crowdRandom(20261208);
-  const dots = [];
-  for (let row = 0; row < 2; row += 1) {
-    for (let x = 60; x < FIELD.width - 40; x += 15) {
-      dots.push({ x: x + random() * 8, y: 64 + row * 15 + random() * 6, colour: CROWD_COLOURS[Math.floor(random() * 4)], phase: random() * Math.PI * 2 });
-    }
-  }
-  for (let row = 0; row < 2; row += 1) {
-    for (let x = 60; x < FIELD.width - 40; x += 15) {
-      dots.push({ x: x + random() * 8, y: 680 + row * 15 + random() * 6, colour: CROWD_COLOURS[Math.floor(random() * 4)], phase: random() * Math.PI * 2 });
-    }
-  }
-  return dots;
-}
+const SKINS = [PALETTE.skinA, PALETTE.skinB, PALETTE.skinC, PALETTE.skinA, PALETTE.skinB];
 
 function formatClock(secondsLeft) {
   const total = Math.max(0, Math.ceil(secondsLeft));
@@ -51,10 +31,16 @@ function formatClock(secondsLeft) {
   return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
 }
 
+/** 1ST HALF until the 1:30 break, 2ND HALF after it. */
+function halfLabel(state) {
+  if (state.phase === PHASE.OVER) return 'FULL TIME';
+  return state.time < HALF_SECONDS ? '1ST HALF' : '2ND HALF';
+}
+
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
-  const crowd = buildCrowd();
+  const crowd = buildCrowdDots();
   let animTime = 0;
 
   function resize() {
@@ -79,22 +65,22 @@ export function createRenderer(canvas) {
   }
 
   function drawStands(state) {
+    // Night sky above the stands, stands above and below the pitch, dark wings at the sides.
+    const sky = context.createLinearGradient(0, 0, 0, FIELD.height);
+    sky.addColorStop(0, PALETTE.skyTop);
+    sky.addColorStop(1, PALETTE.skyBottom);
+    context.fillStyle = sky;
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
     context.fillStyle = PALETTE.stand;
     context.fillRect(0, 56, FIELD.width, 40);
     context.fillRect(0, PITCH.y + PITCH.height, FIELD.width, 48);
+    context.fillRect(0, PITCH.y, 48, PITCH.height);
+    context.fillRect(PITCH.x + PITCH.width, PITCH.y, 48, PITCH.height);
     context.fillStyle = PALETTE.standLine;
     context.fillRect(0, 56, FIELD.width, 2);
     context.fillRect(0, PITCH.y + PITCH.height, FIELD.width, 2);
-    const bounce = state.crowd;
-    for (const dot of crowd) {
-      // Lifted while the crowd is excited: a fixed per-dot lift plus the jumping wave, so a
-      // still frame of a goal still shows the crowd on its feet.
-      const lift = bounce * (2 + Math.abs(Math.sin(dot.phase)) * 4 + Math.abs(Math.sin(animTime * 9 + dot.phase)) * 4);
-      context.fillStyle = dot.colour;
-      context.beginPath();
-      context.arc(dot.x, dot.y - lift, 4.5, 0, Math.PI * 2);
-      context.fill();
-    }
+    drawCrowd(context, crowd, state.crowd, animTime);
+    drawBoards(context);
   }
 
   function drawPitch() {
@@ -173,65 +159,123 @@ export function createRenderer(canvas) {
     context.fillRect(edge - 2, y0, 4, GOAL.halfWidth * 2);
   }
 
+  function drawPlayerLabel(player, label) {
+    context.font = `700 12px ${FONT}`;
+    const width = context.measureText(label).width + 16;
+    const x = player.x - width / 2;
+    const y = player.y + PLAYER.radius + 8;
+    context.fillStyle = 'rgba(10, 18, 26, 0.88)';
+    context.fillRect(x, y, width, 18);
+    context.strokeStyle = PALETTE.controlledRing;
+    context.lineWidth = 1;
+    context.strokeRect(x, y, width, 18);
+    context.fillStyle = '#ffffff';
+    context.textAlign = 'center';
+    context.fillText(label, player.x, y + 13);
+  }
+
   function drawPlayers(state) {
     for (let index = 0; index < state.players.length; index += 1) {
       const player = state.players[index];
       const team = TEAMS[player.team];
+      const isKeeper = player.role === 0;
+      const shirt = isKeeper ? PALETTE.keeperShirt : team.colour;
+      const shirtDark = isKeeper ? PALETTE.keeperDark : team.dark;
+      const speed = Math.hypot(player.vx, player.vy);
+      // A diving keeper stretches out: an ellipse along its dive, not a circle.
+      const diving = isKeeper && speed > 240;
+      const diveAngle = diving ? Math.atan2(player.vy, player.vx) : 0;
       // Shadow.
       context.fillStyle = PALETTE.shadow;
       context.beginPath();
-      context.ellipse(player.x, player.y + PLAYER.radius - 2, PLAYER.radius, 5, 0, 0, Math.PI * 2);
+      context.ellipse(player.x, player.y + PLAYER.radius - 2, PLAYER.radius + 2, 6, 0, 0, Math.PI * 2);
       context.fill();
-      // Body.
-      context.fillStyle = team.colour;
+      // Shorts: a dark band below the shirt.
+      context.fillStyle = '#1f2937';
       context.beginPath();
-      context.arc(player.x, player.y, PLAYER.radius, 0, Math.PI * 2);
+      context.ellipse(player.x, player.y + PLAYER.radius * 0.62, PLAYER.radius * 0.72, 6, 0, 0, Math.PI * 2);
       context.fill();
-      context.strokeStyle = team.dark;
+      // Shirt: a circle, or a stretched ellipse for a diving keeper.
+      context.fillStyle = shirt;
+      context.beginPath();
+      if (diving) {
+        context.ellipse(player.x, player.y, PLAYER.radius + 7, PLAYER.radius - 5, diveAngle, 0, Math.PI * 2);
+      } else {
+        context.arc(player.x, player.y, PLAYER.radius, 0, Math.PI * 2);
+      }
+      context.fill();
+      context.strokeStyle = shirtDark;
       context.lineWidth = 2.5;
       context.stroke();
-      // Shirt number.
-      text(String(player.number), player.x, player.y + 1, 14, '#ffffff', 'center', '700');
-      // Keeper wears a sash.
-      if (player.role === 0) {
-        context.strokeStyle = '#ffffff';
-        context.lineWidth = 2;
+      // Sleeves: trim-coloured caps at the shirt's sides.
+      const perpX = -player.faceY;
+      const perpY = player.faceX;
+      for (const side of [-1, 1]) {
+        context.fillStyle = team.trim;
         context.beginPath();
-        context.arc(player.x, player.y, PLAYER.radius - 4, -0.6, 0.6);
-        context.stroke();
+        context.arc(
+          player.x + perpX * side * (PLAYER.radius - 2),
+          player.y + perpY * side * (PLAYER.radius - 2),
+          5, 0, Math.PI * 2,
+        );
+        context.fill();
       }
+      // Head: a skin-toned circle in front of the shirt, toward where the player faces.
+      const headX = player.x + player.faceX * 9;
+      const headY = player.y + player.faceY * 9;
+      context.fillStyle = SKINS[index % SKINS.length];
+      context.beginPath();
+      context.arc(headX, headY, 7.5, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+      context.lineWidth = 1;
+      context.stroke();
+      // Hair: a dark cap on the back of the head, away from where the player faces.
+      const backAngle = Math.atan2(-player.faceY, -player.faceX);
+      context.fillStyle = '#1f2937';
+      context.beginPath();
+      context.moveTo(headX, headY);
+      context.arc(headX, headY, 7.5, backAngle - 1.1, backAngle + 1.1);
+      context.closePath();
+      context.fill();
+      // Shirt number, on the shirt below the head.
+      text(String(player.number), player.x - player.faceX * 3, player.y - player.faceY * 3 + 6, 15, isKeeper ? '#1f2937' : '#ffffff', 'center', '800');
+      // Direction tick: a small triangle ahead of the player.
+      const dirX = player.x + player.faceX * (PLAYER.radius + 9);
+      const dirY = player.y + player.faceY * (PLAYER.radius + 9);
+      context.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      context.beginPath();
+      context.moveTo(dirX + player.faceX * 6, dirY + player.faceY * 6);
+      context.lineTo(dirX - player.faceY * 5 - player.faceX * 3, dirY + player.faceX * 5 - player.faceY * 3);
+      context.lineTo(dirX + player.faceY * 5 - player.faceX * 3, dirY - player.faceX * 5 - player.faceY * 3);
+      context.closePath();
+      context.fill();
       // The player you control gets a gold ring and a marker.
       if (index === state.controlled && state.phase !== PHASE.OVER) {
         const pulse = 3 + Math.sin(animTime * 5) * 1;
         context.strokeStyle = PALETTE.controlledRing;
         context.lineWidth = pulse;
         context.beginPath();
-        context.arc(player.x, player.y, PLAYER.radius + 5, 0, Math.PI * 2);
+        context.arc(player.x, player.y, PLAYER.radius + 6, 0, Math.PI * 2);
         context.stroke();
         context.fillStyle = PALETTE.controlledRing;
         context.beginPath();
-        context.moveTo(player.x, player.y - PLAYER.radius - 14);
-        context.lineTo(player.x - 6, player.y - PLAYER.radius - 24);
-        context.lineTo(player.x + 6, player.y - PLAYER.radius - 24);
+        context.moveTo(player.x, player.y - PLAYER.radius - 15);
+        context.lineTo(player.x - 6, player.y - PLAYER.radius - 25);
+        context.lineTo(player.x + 6, player.y - PLAYER.radius - 25);
         context.closePath();
         context.fill();
+      }
+      // Name label under the ball carrier and under the controlled player.
+      if (state.ball.owner === index || index === state.controlled) {
+        drawPlayerLabel(player, `#${player.number} ${player.name.toUpperCase()}`);
       }
     }
   }
 
   function drawBall(state) {
     const ball = state.ball;
-    const speed = Math.hypot(ball.vx, ball.vy);
-    // Motion trail on a fast ball.
-    if (speed > 420 && ball.z < 60) {
-      for (let step = 1; step <= 3; step += 1) {
-        const fade = 0.22 - step * 0.06;
-        context.fillStyle = `rgba(255, 255, 255, ${fade})`;
-        context.beginPath();
-        context.arc(ball.x - (ball.vx / speed) * step * 14, ball.y - (ball.vy / speed) * step * 14, BALL.radius - step, 0, Math.PI * 2);
-        context.fill();
-      }
-    }
+    drawBallTrail(context, ball);
     // Shadow stays on the ground and shrinks as the ball rises.
     const heightFactor = Math.max(0.35, 1 - ball.z / 420);
     context.fillStyle = PALETTE.shadow;
@@ -240,7 +284,7 @@ export function createRenderer(canvas) {
     context.fill();
     // The ball itself, lifted by its height.
     const by = ball.y - ball.z * 0.85;
-    context.fillStyle = BALL_COLOUR;
+    context.fillStyle = '#f8fafc';
     context.beginPath();
     context.arc(ball.x, by, BALL.radius, 0, Math.PI * 2);
     context.fill();
@@ -249,18 +293,21 @@ export function createRenderer(canvas) {
     context.stroke();
     context.fillStyle = '#1f2937';
     context.beginPath();
-    context.arc(ball.x, by, 2.6, 0, Math.PI * 2);
+    context.arc(ball.x, by, 3, 0, Math.PI * 2);
     context.fill();
-    for (let dot = 0; dot < 4; dot += 1) {
-      const angle = (dot / 4) * Math.PI * 2 + 0.6;
+    for (let dot = 0; dot < 5; dot += 1) {
+      const angle = (dot / 5) * Math.PI * 2 + 0.6;
       context.beginPath();
-      context.arc(ball.x + Math.cos(angle) * 5, by + Math.sin(angle) * 5, 1.5, 0, Math.PI * 2);
+      context.arc(ball.x + Math.cos(angle) * 6.5, by + Math.sin(angle) * 6.5, 1.8, 0, Math.PI * 2);
       context.fill();
     }
   }
 
   function drawHud(state) {
-    context.fillStyle = PALETTE.hud;
+    const bar = context.createLinearGradient(0, 0, 0, 56);
+    bar.addColorStop(0, '#131e28');
+    bar.addColorStop(1, '#0c1219');
+    context.fillStyle = bar;
     context.fillRect(0, 0, FIELD.width, 56);
     context.fillStyle = PALETTE.hudEdge;
     context.fillRect(0, 56, FIELD.width, 2);
@@ -272,10 +319,10 @@ export function createRenderer(canvas) {
     text(TEAMS[0].name, 48, 35, 22, PALETTE.text, 'left', '700');
     text(String(state.score[0]), 330, 40, 34, PALETTE.text, 'center', '800');
 
-    // Clock, centre.
+    // Clock, centre: the time, the half, and the first-to-3 rule.
     const clock = state.phase === PHASE.OVER ? 'FT' : formatClock(MATCH_SECONDS - state.time);
     text(clock, FIELD.width / 2, 34, 30, PALETTE.text, 'center', '800');
-    text(`FIRST TO ${WIN_SCORE}`, FIELD.width / 2, 50, 11, PALETTE.muted, 'center', '600');
+    text(`${halfLabel(state)}  •  FIRST TO ${WIN_SCORE}`, FIELD.width / 2, 50, 11, PALETTE.muted, 'center', '600');
 
     // Away side, right.
     text(String(state.score[1]), FIELD.width - 330, 40, 34, PALETTE.text, 'center', '800');
@@ -283,34 +330,35 @@ export function createRenderer(canvas) {
     context.fillStyle = TEAMS[1].colour;
     context.fillRect(FIELD.width - 38, 16, 14, 24);
 
-    // Stamina bar for the player you control, under the home name.
+    // Controlled player: name, number and stamina bar, under the home name.
     const controlled = state.players[state.controlled];
     const stamina = controlled ? controlled.stamina : 100;
-    text('SPRINT', 48, 52, 10, PALETTE.muted, 'left', '600');
+    const who = controlled ? `#${controlled.number} ${controlled.name.toUpperCase()}  •  SPRINT` : 'SPRINT';
+    text(who, 48, 52, 10, PALETTE.muted, 'left', '600');
     context.fillStyle = '#24313d';
-    context.fillRect(96, 44, 130, 8);
+    context.fillRect(196, 44, 120, 8);
     context.fillStyle = stamina > 30 ? PALETTE.gold : '#e5534b';
-    context.fillRect(96, 44, 130 * (stamina / 100), 8);
+    context.fillRect(196, 44, 120 * (stamina / 100), 8);
 
-    // Match stats, bottom right of the bar.
+    // Match stats, bottom right of the bar: shots, passes and keeper saves.
     const stats = state.stats;
-    text(`SHOTS ${stats.shots[0]}-${stats.shots[1]}   PASSES ${stats.passes[0]}-${stats.passes[1]}`, FIELD.width - 48, 52, 10, PALETTE.muted, 'right', '600');
+    text(
+      `SHOTS ${stats.shots[0]}-${stats.shots[1]}   PASSES ${stats.passes[0]}-${stats.passes[1]}   SAVES ${state.saves[0]}-${state.saves[1]}`,
+      FIELD.width - 48, 52, 10, PALETTE.muted, 'right', '600',
+    );
   }
 
   function drawBanner(state) {
     if (state.phase === PHASE.GOAL) {
-      const pulse = 1 + Math.sin(animTime * 6) * 0.03;
-      context.save();
-      context.translate(FIELD.width / 2, 300);
-      context.scale(pulse, pulse);
-      context.textBaseline = 'alphabetic';
-      text('GOAL!', 0, 0, 84, PALETTE.gold, 'center', '800');
-      text(`${TEAMS[state.goalTeam].name}  ${state.score[0]} - ${state.score[1]}`, 0, 44, 26, PALETTE.text, 'center', '700');
-      context.restore();
-    } else if (state.phase === PHASE.KICKOFF && state.message === '') {
-      text('KICK OFF', FIELD.width / 2, 300, 44, PALETTE.text, 'center', '800');
+      drawGoalCelebration(context, state, animTime);
+    } else if (state.phase === PHASE.KICKOFF) {
+      drawKickoffCountdown(context, state);
+    } else if (state.phase === PHASE.HALF) {
+      drawHalfTime(context, state);
     } else if (state.phase === PHASE.THROWIN && state.message) {
-      text(state.message, FIELD.width / 2, 130, 22, PALETTE.text, 'center', '700');
+      context.fillStyle = 'rgba(10, 18, 26, 0.85)';
+      context.fillRect(FIELD.width / 2 - 190, 112, 380, 34);
+      text(state.message, FIELD.width / 2, 135, 20, PALETTE.text, 'center', '700');
     }
   }
 
@@ -318,45 +366,61 @@ export function createRenderer(canvas) {
     const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
     const x = (FIELD.width - PANEL.width) / 2;
     const y = (FIELD.height - height) / 2;
-    context.fillStyle = 'rgba(8, 14, 11, 0.72)';
+    context.fillStyle = 'rgba(8, 14, 11, 0.55)';
     context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.panel;
+    context.fillStyle = '#16222e';
     context.fillRect(x, y, PANEL.width, height);
-    context.strokeStyle = PALETTE.panelEdge;
+    context.strokeStyle = PALETTE.gold;
     context.lineWidth = 2;
     context.strokeRect(x, y, PANEL.width, height);
     context.textBaseline = 'alphabetic';
     text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center', '800');
     for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
+      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 20, PALETTE.muted, 'center');
     }
     text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.gold, 'center', '700');
   }
 
   const TITLE_LINES = [
-    'Ember Foxes vs Harbour Gulls — five-a-side, 3 minutes, first to 3.',
-    'Move with WASD or arrows. Shift to sprint — watch your stamina.',
+    'Ember Foxes vs Harbour Gulls — 5-a-side, 3 minutes, first to 3.',
+    'WASD / arrows to move. Shift to sprint — stamina drains, then recovers.',
     'X / K to pass, Space / J to shoot, click the pitch to aim a shot.',
+    'The keeper dives for shots. Half time at 1:30. The crowd roars on goals.',
     '',
   ];
   const PAUSED_LINES = ['The match will wait for you.'];
-  const OVER_LINES = ['', '', ''];
 
-  /** Paint one frame: the stands, the pitch, the players, the ball, then the HUD or a panel. */
+  /** Paint one frame: the night stadium, the pitch, the players, the ball, then the HUD or a panel. */
   function draw(state, screen, best) {
     animTime += 1 / 60;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    // The world (stands, pitch, players, ball) goes through the broadcast camera; the
+    // HUD, banners and panels are painted on top, unzoomed.
+    const camera = followBallCamera(state, screen);
+    const scale = view.scale * camera.zoom;
+    const tx = view.x + (FIELD.width / 2 - camera.cx * camera.zoom) * view.scale;
+    const ty = view.y + (FIELD.height / 2 - camera.cy * camera.zoom) * view.scale;
+    context.setTransform(scale, 0, 0, scale, tx, ty);
     drawStands(state);
     drawPitch();
     drawGoalNet(0);
     drawGoalNet(1);
     drawPlayers(state);
     drawBall(state);
+    if (state.phase === PHASE.GOAL) {
+      drawGoalBurst(context, state, Math.max(0, Math.min(1, 1 - state.phaseTimer / 2.6)));
+    }
+    drawFloodlights(context);
+    drawVignette(context);
+    // Back to the plain field transform for everything that sits on top of the game.
+    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    // The feed is a HUD element: it never zooms or crops with the camera, and it stays
+    // out of the way of the full-time panel.
+    if (screen !== SCREEN_OVER) drawFeed(context, state);
     if (screen === SCREEN_TITLE) {
-      TITLE_LINES[3] = best || '';
+      TITLE_LINES[4] = best || '';
       drawPanel('EMBER DERBY', TITLE_LINES, 'Press Space or click to kick off');
       return;
     }
@@ -365,11 +429,7 @@ export function createRenderer(canvas) {
     if (screen === SCREEN_PAUSED) {
       drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
     } else if (screen === SCREEN_OVER) {
-      const [home, away] = state.score;
-      OVER_LINES[0] = `${TEAMS[0].name} ${home} - ${away} ${TEAMS[1].name}`;
-      OVER_LINES[1] = home === away ? 'Honours even.' : `${TEAMS[home > away ? 0 : 1].name} take the derby.`;
-      OVER_LINES[2] = best || '';
-      drawPanel('FULL TIME', OVER_LINES, 'Press Space or click to play again');
+      drawFullTime(context, state, best);
     }
   }
 
@@ -377,5 +437,3 @@ export function createRenderer(canvas) {
   window.addEventListener('resize', resize);
   return { draw };
 }
-
-const BALL_COLOUR = '#f8fafc';
