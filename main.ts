@@ -1,4 +1,8 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
+// Ember Derby — the make.fun best-soccer-game entry.
+// This program hands the entry in: it first checks the game and its
+// screenshots are in place, then copies game/ and screenshots/ from beside
+// this file into the output directory and writes dossier.json, the summary
+// the judge reads, using the vendored make.fun library.
 // game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
 // modules, no library and no network request), and the program hands it in. It copies game/ and
 // screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
@@ -21,6 +25,39 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// Check the entry is complete before copying anything: game/index.html must
+// exist, screenshots/ must hold 3 or 4 files, and each one must be a PNG or
+// JPEG of at most 256 KiB. Any failure prints the problem and exits non-zero.
+const MAX_SHOT_BYTES = 256 * 1024;
+function failEntry(message: string): never {
+  console.error(`main.ts: entry check failed: ${message}`);
+  process.exit(1);
+}
+function validateEntry(): void {
+  if (!existsSync(join(here, 'game', 'index.html'))) failEntry('game/index.html is missing');
+  const shotsDir = join(here, 'screenshots');
+  if (!existsSync(shotsDir)) failEntry('screenshots/ is missing');
+  const shots = readdirSync(shotsDir).filter((name) => !name.startsWith('.')).sort();
+  if (shots.length < 3 || shots.length > 4) failEntry(`screenshots/ holds ${shots.length} files, expected 3 or 4`);
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const name of shots) {
+    const path = join(shotsDir, name);
+    const size = lstatSync(path).size;
+    if (size > MAX_SHOT_BYTES) failEntry(`screenshots/${name} is ${size} bytes, over the 256 KiB limit`);
+    const head = Buffer.alloc(8);
+    const fd = openSync(path, 'r');
+    try {
+      readSync(fd, head, 0, 8, 0);
+    } finally {
+      closeSync(fd);
+    }
+    const isPng = head.equals(pngMagic);
+    const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+    if (!isPng && !isJpeg) failEntry(`screenshots/${name} is neither a PNG nor a JPEG`);
+  }
+}
+validateEntry();
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
